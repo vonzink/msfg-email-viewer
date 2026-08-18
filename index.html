@@ -233,22 +233,46 @@
       });
     }
 
+    // Page through ALL matching objects. listObjectsV2 returns at most 1000
+    // keys per call, in ascending key order (NOT by date), and signals more
+    // with IsTruncated/NextContinuationToken. Without following the token, the
+    // newest emails silently vanish once the inbox grows past 1000 objects —
+    // which is exactly why Refresh stopped surfacing new mail.
+    async function listAllObjects() {
+      let objects = [];
+      let ContinuationToken;
+      do {
+        const data = await s3.listObjectsV2({
+          Bucket: BUCKET,
+          Prefix: PREFIX,
+          ContinuationToken
+        }).promise();
+        objects = objects.concat(data.Contents || []);
+        ContinuationToken = data.IsTruncated ? data.NextContinuationToken : null;
+      } while (ContinuationToken);
+      return objects;
+    }
+
+    // How many of the most-recent emails to show. We fetch one header request
+    // per displayed email, so cap this to keep refreshes fast on a large inbox.
+    const MAX_DISPLAY = 100;
+
     async function listEmails() {
       const list = document.getElementById("emailList");
+      const btn = document.getElementById("refresh");
       list.innerHTML = "<p class='p-3 text-gray-500 text-sm'>Loading emails...</p>";
+      btn.disabled = true;
+      btn.classList.add("opacity-60", "cursor-not-allowed");
 
-      s3.listObjectsV2({ Bucket: BUCKET, Prefix: PREFIX }, async function (err, data) {
-        if (err) {
-          console.error("Error listing emails:", err);
-          list.innerHTML = "<p class='p-3 text-red-500 text-sm'>Failed to load emails.</p>";
-          return;
-        }
-
-        const items = (data.Contents || [])
+      try {
+        const items = (await listAllObjects())
           .filter(o => o.Key !== PREFIX && o.Size > 0 && !o.Key.endsWith('/'))
-          .sort((a,b) => new Date(b.LastModified) - new Date(a.LastModified));
+          .sort((a, b) => new Date(b.LastModified) - new Date(a.LastModified))
+          .slice(0, MAX_DISPLAY);
 
-        const meta = await Promise.all(items.map(i => fetchEmailHeaders(i.Key)));
+        const meta = await Promise.all(items.map(i =>
+          fetchEmailHeaders(i.Key).then(m => ({ ...m, lastModified: i.LastModified }))
+        ));
 
         list.innerHTML = "";
         meta.forEach(m => {
@@ -258,14 +282,20 @@
               <p class="font-semibold text-sm truncate text-gray-800">${escapeHTML(m.subject)}</p>
               <p class="text-xs text-gray-600 truncate">From: ${escapeHTML(m.from)}</p>
               <p class="text-xs text-gray-600 truncate">To: ${escapeHTML(m.to)}</p>
-              <p class="text-[11px] text-gray-400 mt-1">${new Date(items.find(i => i.Key === m.key).LastModified).toLocaleString()}</p>
+              <p class="text-[11px] text-gray-400 mt-1">${new Date(m.lastModified).toLocaleString()}</p>
             </button>`;
           li.onclick = () => viewEmail(s3, m.key);
           list.appendChild(li);
         });
 
         if (!meta.length) list.innerHTML = "<p class='text-gray-400 text-sm text-center mt-4'>No emails found.</p>";
-      });
+      } catch (err) {
+        console.error("Error listing emails:", err);
+        list.innerHTML = "<p class='p-3 text-red-500 text-sm'>Failed to load emails.</p>";
+      } finally {
+        btn.disabled = false;
+        btn.classList.remove("opacity-60", "cursor-not-allowed");
+      }
     }
 
     function escapeHTML(str) {
