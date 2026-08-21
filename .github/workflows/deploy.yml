@@ -1,0 +1,40 @@
+name: Deploy to email.msfginfo.com
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - index.html
+      - deploy.sh
+      - .github/workflows/deploy.yml
+  workflow_dispatch:
+
+permissions:
+  id-token: write   # for AWS OIDC
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    # Stays skipped (not failed) until you set repo variable AWS_DEPLOY_ROLE_ARN
+    # under Settings -> Secrets and variables -> Actions -> Variables.
+    if: ${{ vars.AWS_DEPLOY_ROLE_ARN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+
+      - name: Upload index.html to s3://msfginfo-emails/viewer/
+        run: |
+          aws s3 cp index.html s3://msfginfo-emails/viewer/index.html \
+            --content-type text/html
+
+      - name: Invalidate CloudFront
+        run: |
+          aws cloudfront create-invalidation \
+            --distribution-id E3S27TB4ZLLKDW \
+            --paths "/" "/index.html"
